@@ -24,7 +24,7 @@
 
 ---
 
-- **Si la ACF se corta después del rezago 1 y la PACF decae poco a poco, qué modelo sugiere?
+- **Si la ACF se corta después del rezago 1 y la PACF decae poco a poco, qué modelo sugiere?**
 - MA(1), porque aplica para una ACF que se corta y una PACF que decae.
 
 ---
