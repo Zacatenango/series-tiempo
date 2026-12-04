@@ -1,0 +1,191 @@
+---
+title: "Actividad SARIMA: metodología Box-Jenkins"
+author: "Acoyani Garrido Sandoval (rt101002)"
+format:
+  html:
+    embed-resources: true
+    toc: true
+---
+
+## Datos
+
+Ventas mensuales de corticosteroides (ATC2 = H02) del esquema PBS de Australia, en millones de dólares. Entreno hasta junio de 2004 y uso los 4 años siguientes (julio 2004 – junio 2008) como prueba.
+
+```{r}
+#| label: setup
+#| message: false
+#| warning: false
+library(fpp3)
+
+h02 <- PBS |>
+  filter(ATC2 == "H02") |>
+  summarise(Cost = sum(Cost) / 1e6)
+
+h02_train <- h02 |>
+  filter_index(. ~ "2004 Jun")
+
+h <- 48  # 4 años
+
+c(meses_train = nrow(h02_train), meses_total = nrow(h02))
+```
+
+```{r}
+#| label: plot-serie
+h02 |>
+  autoplot(Cost) +
+  labs(title = "Corticosteroides (H02)", subtitle = "Julio 1991 – junio 2008",
+       y = "Millones de dólares", x = NULL)
+```
+
+## 1. Identificación
+
+### Estabilizar la varianza
+
+La amplitud estacional crece con el nivel de la serie, así que la varianza no es constante. Aplico logaritmo (λ de Guerrero como referencia).
+
+```{r}
+#| label: lambda
+h02_train |>
+  features(Cost, features = guerrero)
+
+h02_train |>
+  autoplot(log(Cost)) +
+  labs(title = "log(Cost)", y = NULL, x = NULL)
+```
+
+### Diferenciación
+
+```{r}
+#| label: diferencias
+h02_train |> features(log(Cost), unitroot_nsdiffs)   # diferencias estacionales
+h02_train |> features(difference(log(Cost), 12), unitroot_ndiffs)  # diferencias regulares después
+h02_train |> features(difference(log(Cost), 12), unitroot_kpss)
+```
+
+Las pruebas indican una diferencia estacional (D = 1) y ninguna diferencia regular adicional (d = 0).
+
+### ACF y PACF de la serie diferenciada
+
+```{r}
+#| label: acf-pacf
+#| warning: false
+h02_train |>
+  gg_tsdisplay(difference(log(Cost), 12), plot_type = "partial", lag_max = 36) +
+  labs(title = "log(Cost) con diferencia estacional")
+```
+
+Lectura de los correlogramas:
+
+- **Parte no estacional:** la PACF tiene picos significativos en los primeros 3 rezagos y luego se corta, lo que sugiere un AR(3), p = 3. La ACF decae poco a poco, consistente con un componente AR.
+- **Parte estacional:** hay un pico en el rezago 12 de la PACF y otro menor en el 24, lo que sugiere un AR estacional (P = 2). En la ACF hay un pico en el rezago 12, que también admite un MA estacional (Q = 1 o 2).
+
+Modelo inicial: ARIMA(3,0,0)(2,1,0)[12] sobre log(Cost). A partir de él pruebo variaciones cercanas.
+
+## 2. Estimación
+
+Todos los candidatos tienen el mismo orden de diferenciación (d = 0, D = 1), así que su AICc es comparable.
+
+```{r}
+#| label: candidatos
+fit <- h02_train |>
+  model(
+    m300_210 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 0) + PDQ(2, 1, 0)),
+    m301_210 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 1) + PDQ(2, 1, 0)),
+    m302_210 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 2) + PDQ(2, 1, 0)),
+    m301_110 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 1) + PDQ(1, 1, 0)),
+    m301_011 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 1) + PDQ(0, 1, 1)),
+    m301_012 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 1) + PDQ(0, 1, 2)),
+    m301_111 = ARIMA(log(Cost) ~ 0 + pdq(3, 0, 1) + PDQ(1, 1, 1)),
+    auto     = ARIMA(log(Cost), stepwise = FALSE, approximation = FALSE)
+  )
+
+fit |> select(auto)
+
+glance(fit) |>
+  select(.model, sigma2, AICc, BIC) |>
+  arrange(AICc)
+```
+
+## 3. Diagnóstico
+
+Un buen modelo deja residuos sin autocorrelación (ruido blanco). Uso la prueba de Ljung-Box con 36 rezagos (3 años de estacionalidad) y los grados de libertad iguales al número de parámetros ARMA.
+
+```{r}
+#| label: ljung-box
+gl <- fit |>
+  tidy() |>
+  count(.model, name = "dof")
+
+lb <- augment(fit) |>
+  as_tibble() |>
+  group_by(.model) |>
+  summarise(lb = list(ljung_box(.innov, lag = 36,
+                                dof = gl$dof[gl$.model == first(.model)])),
+            .groups = "drop") |>
+  unnest_wider(lb) |>
+  arrange(desc(lb_pvalue))
+lb
+```
+
+## 4. Pronóstico y evaluación (4 años)
+
+El objetivo de la actividad es el menor MAPE en el periodo de prueba.
+
+```{r}
+#| label: pronostico
+fc <- fit |> forecast(h = h)
+
+acc <- fc |>
+  accuracy(h02, measures = list(MAPE = MAPE, RMSE = RMSE, MASE = MASE)) |>
+  select(.model, MAPE, RMSE, MASE) |>
+  arrange(MAPE)
+acc
+
+mejor <- acc$.model[1]
+```
+
+```{r}
+#| label: resumen
+resumen <- glance(fit) |>
+  select(.model, AICc) |>
+  left_join(lb |> select(.model, lb_pvalue), by = ".model") |>
+  left_join(acc |> select(.model, MAPE), by = ".model") |>
+  arrange(MAPE)
+resumen
+```
+
+### Modelo seleccionado: `r mejor`
+
+```{r}
+#| label: mejor-modelo
+fit |> select(all_of(mejor)) |> report()
+
+fit |>
+  select(all_of(mejor)) |>
+  gg_tsresiduals(lag_max = 36)
+```
+
+```{r}
+#| label: plot-pronostico
+fc |>
+  filter(.model == mejor) |>
+  autoplot(h02 |> filter_index("2000 Jan" ~ .)) +
+  labs(title = paste("Pronóstico a 4 años:", mejor),
+       subtitle = "Negro: datos reales (incluye el periodo de prueba)",
+       y = "Millones de dólares", x = NULL)
+```
+
+## Conclusiones
+
+```{r}
+#| label: valores-texto
+#| include: false
+fila   <- resumen |> filter(.model == mejor)
+aicc_1 <- resumen |> slice_min(AICc, n = 1) |> pull(.model)
+```
+
+- Siguiendo Box-Jenkins: (1) estabilicé la varianza con logaritmo y apliqué una diferencia estacional, (2) propuse candidatos a partir de la ACF y PACF, (3) los estimé y comparé por AICc y por la prueba de Ljung-Box, y (4) evalué los pronósticos a 4 años en el periodo de prueba.
+- El modelo con menor MAPE es **`r mejor`**, con MAPE de `r round(fila$MAPE, 2)` %. Su prueba de Ljung-Box tiene p = `r signif(fila$lb_pvalue, 3)`, `r if (fila$lb_pvalue > 0.05) "así que no hay evidencia de autocorrelación en los residuos" else "así que queda algo de autocorrelación en los residuos: los intervalos de predicción pueden ser poco confiables, aunque el pronóstico puntual sea el más preciso"`.
+- El modelo con menor AICc es **`r aicc_1`**. `r if (aicc_1 == mejor) "Coincide con el de menor MAPE." else "No coincide con el de menor MAPE: el AICc mide el ajuste dentro de muestra, y el mejor ajuste no garantiza el mejor pronóstico a 4 años."`
+- Como elijo el modelo por su MAPE en el mismo periodo de prueba, ese MAPE es algo optimista; una validación cruzada con varias ventanas daría una estimación más honesta.
+

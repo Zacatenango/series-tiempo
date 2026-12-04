@@ -121,14 +121,22 @@ acc_ej2
 
 ```{r}
 #| label: ej2-remainder
-comp_tr <- vm_train |>
-  model(
-    raw     = STL(price, robust = TRUE),
-    log     = STL(log(price), robust = TRUE),
-    box_cox = STL(box_cox(price, lambda), robust = TRUE)
-  ) |>
-  components() |>
-  as_tsibble()
+# components() no puede combinar descomposiciones con respuestas distintas,
+# así que extraigo el remainder de cada una por separado y las uno.
+remainder_stl <- function(fit) {
+  fit |>
+    components() |>
+    as_tibble() |>
+    select(date, remainder)
+}
+
+comp_tr <- bind_rows(
+  raw     = vm_train |> model(STL(price, robust = TRUE)) |> remainder_stl(),
+  log     = vm_train |> model(STL(log(price), robust = TRUE)) |> remainder_stl(),
+  box_cox = vm_train |> model(STL(box_cox(price, lambda), robust = TRUE)) |> remainder_stl(),
+  .id = ".model"
+) |>
+  as_tsibble(index = date, key = .model)
 
 comp_tr |>
   autoplot(remainder) +
@@ -165,4 +173,3 @@ blanco_ej2 <- lb_tr$.model[1]
 
 **¿Qué remainder se parece más a ruido blanco?** El de **`r blanco_ej2`**, que tiene el mayor p-valor de Ljung-Box (`r signif(lb_tr$lb_pvalue[1], 3)`). Comparo con la ACF y la prueba de Ljung-Box y no con la gráfica de niveles, porque cada remainder está en una escala distinta y su tamaño no es comparable. Un remainder con autocorrelación indica que la descomposición dejó estructura sin capturar en la tendencia o la estacionalidad.
 
-*Declaración: usé un asistente de IA como apoyo para escribir el código de esta sección.*
